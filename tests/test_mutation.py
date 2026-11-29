@@ -25,18 +25,52 @@ import dependency_change as dc  # noqa: E402
 import test_dependency_change as suite  # noqa: E402
 from dependency_change import gitobjects  # noqa: E402
 
-TARGETS: dict[str, str] = {
-    "guard_git_refuses_lazy_fetch": "BaseSelectionTests.test_partial_clone_on_old_git_is_unresolved",
-    "guard_head_is_github_sha": "BaseSelectionTests.test_head_not_github_sha_is_unresolved",
-    "guard_event_has_base": "BaseSelectionTests.test_schedule_is_unresolved",
-    "guard_before_is_a_commit": "BaseSelectionTests.test_push_creating_branch_is_unresolved",
-    "guard_base_in_checkout": "BaseSelectionTests.test_shallow_checkout_is_unresolved",
-    "guard_prefix_inside_repository": "PrefixTests.test_prefix_outside_repository_is_unresolved",
-    "guard_prefix_not_through_link": "PrefixTests.test_symlinked_prefix_is_unresolved",
-    "guard_prefix_in_tree": "PrefixTests.test_missing_prefix_is_unresolved",
-    "guard_reachable_entries_changed": "LinkAndSubmoduleTests.test_unchanged_symlink_inside_prefix_is_unresolved",
-    "remove_sidecar": "SidecarTests.test_planted_sidecar_is_removed",
-    "remove_partial": "SidecarTests.test_failed_cleanup_after_failed_write_fails_the_step",
+# Each guard, by the tests that notice it is disabled. A guard that runs
+# for more than one input has a test for each, so that dropping it for
+# one of them cannot pass unnoticed.
+TARGETS: dict[str, tuple[str, ...]] = {
+    "guard_git_refuses_lazy_fetch": (
+        "BaseSelectionTests.test_partial_clone_on_old_git_is_unresolved",
+    ),
+    "guard_head_is_github_sha": (
+        "BaseSelectionTests.test_head_not_github_sha_is_unresolved",
+    ),
+    "guard_event_has_base": ("BaseSelectionTests.test_schedule_is_unresolved",),
+    "guard_before_is_a_commit": (
+        "BaseSelectionTests.test_push_creating_branch_is_unresolved",
+    ),
+    "guard_base_in_checkout": (
+        "BaseSelectionTests.test_shallow_checkout_is_unresolved",
+    ),
+    "guard_prefix_inside_repository": (
+        "PrefixTests.test_prefix_outside_repository_is_unresolved",
+        "ExtraPrefixTests.test_extra_prefix_outside_repository_is_unresolved",
+    ),
+    "guard_prefix_not_through_link": (
+        "PrefixTests.test_symlinked_prefix_is_unresolved",
+        "ExtraPrefixTests.test_extra_prefix_through_link_is_unresolved",
+        "ExtraPrefixTests.test_extra_prefix_through_submodule_is_unresolved",
+    ),
+    "guard_prefix_in_tree": (
+        "PrefixTests.test_missing_prefix_is_unresolved",
+        "ExtraPrefixTests.test_missing_extra_prefix_is_unresolved",
+    ),
+    "guard_file_inside_repository": (
+        "ExtraFileTests.test_extra_file_outside_repository_is_unresolved",
+    ),
+    "guard_file_in_trees": (
+        "ExtraFileTests.test_extra_file_in_neither_tree_is_unresolved",
+    ),
+    "guard_reachable_entries_changed": (
+        "LinkAndSubmoduleTests.test_unchanged_symlink_inside_prefix_is_unresolved",
+        "ExtraPrefixTests.test_unchanged_symlink_in_extra_prefix_is_unresolved",
+        "ExtraFileTests.test_unchanged_link_above_extra_file_is_unresolved",
+        "ExtraFileTests.test_submodule_above_extra_file",
+    ),
+    "remove_sidecar": ("SidecarTests.test_planted_sidecar_is_removed",),
+    "remove_partial": (
+        "SidecarTests.test_failed_cleanup_after_failed_write_fails_the_step",
+    ),
 }
 
 # Each setting git runs with, by the test that notices it is missing.
@@ -72,22 +106,27 @@ class MutationTests(unittest.TestCase):
         self.assertEqual(set(SETTING_TARGETS), set(gitobjects.GIT_SETTINGS))
 
     def test_targets_pass_with_guards_intact(self) -> None:
-        for name in [*TARGETS.values(), *SETTING_TARGETS.values(), FILTER_TARGET]:
+        targets = [name for names in TARGETS.values() for name in names]
+        for name in [*targets, *SETTING_TARGETS.values(), FILTER_TARGET]:
             with self.subTest(test=name):
                 result = run_target(name)
                 self.assertEqual(result.testsRun, 1)
                 self.assertTrue(result.wasSuccessful(), result.failures + result.errors)
 
     def test_disabling_a_guard_fails_its_target(self) -> None:
-        for guard, name in TARGETS.items():
+        for guard, names in TARGETS.items():
             module = importlib.import_module(dc.GUARDS[guard])
-            with self.subTest(guard=guard), mock.patch.object(module, guard, disabled):
-                result = run_target(name)
-                self.assertEqual(result.testsRun, 1)
-                self.assertFalse(
-                    result.wasSuccessful(),
-                    f"{name} did not notice {guard} being disabled",
-                )
+            for name in names:
+                with (
+                    self.subTest(guard=guard, test=name),
+                    mock.patch.object(module, guard, disabled),
+                ):
+                    result = run_target(name)
+                    self.assertEqual(result.testsRun, 1)
+                    self.assertFalse(
+                        result.wasSuccessful(),
+                        f"{name} did not notice {guard} being disabled",
+                    )
 
     def test_dropping_a_setting_fails_its_target(self) -> None:
         for setting, name in SETTING_TARGETS.items():

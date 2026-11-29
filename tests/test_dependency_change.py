@@ -1104,7 +1104,6 @@ class ExtraPrefixTests(ActionTestCase):
             self.repo.write(path, b"changed\n")
         self.repo.commit("change")
 
-    @unittest.expectedFailure
     def test_manifest_in_extra_prefix_counts(self) -> None:
         self.seed("apps/web/src/app.js", "shared/base/x", "libs/y")
         self.change("shared/base/deep/package.json")
@@ -1122,7 +1121,6 @@ class ExtraPrefixTests(ActionTestCase):
             False,
         )
 
-    @unittest.expectedFailure
     def test_pattern_anchored_at_extra_prefix_ancestor(self) -> None:
         self.seed("apps/web/src/app.js", "tools/shared/base/x")
         extra = '["tools/shared/base"]'
@@ -1135,7 +1133,6 @@ class ExtraPrefixTests(ActionTestCase):
             self.run_action(self.repo, prefix="apps/web", extra_prefixes=extra), False
         )
 
-    @unittest.expectedFailure
     def test_repeated_and_nested_entries_are_harmless(self) -> None:
         self.seed("apps/web/src/app.js", "apps/api/x", "shared/sub/x")
         extra = '["apps/web", "./apps//web/src/", "shared", "shared/sub", "shared"]'
@@ -1149,7 +1146,6 @@ class ExtraPrefixTests(ActionTestCase):
             self.run_action(self.repo, prefix="apps/web", extra_prefixes=extra), False
         )
 
-    @unittest.expectedFailure
     def test_dot_names_the_repository_root(self) -> None:
         self.seed("apps/web/src/app.js")
         self.change("libs/deep/package.json")
@@ -1174,7 +1170,6 @@ class ExtraPrefixTests(ActionTestCase):
                     False,
                 )
 
-    @unittest.expectedFailure
     def test_extra_prefix_outside_repository_is_unresolved(self) -> None:
         self.seed("apps/web/package.json")
         self.repo.commit("two")
@@ -1186,7 +1181,6 @@ class ExtraPrefixTests(ActionTestCase):
                 self.assert_unresolved(outcome, "extra-path-prefixes entry '")
                 self.assertIn("' is outside the repository", outcome.outputs["reason"])
 
-    @unittest.expectedFailure
     def test_extra_prefix_through_link_is_unresolved(self) -> None:
         self.seed("src/app.js", "real/package.json")
         self.repo.symlink("apps/web", "../real")
@@ -1198,7 +1192,6 @@ class ExtraPrefixTests(ActionTestCase):
             "extra-path-prefixes entry 'apps/web/sub' passes through symbolic link 'apps/web'",
         )
 
-    @unittest.expectedFailure
     def test_extra_prefix_through_submodule_is_unresolved(self) -> None:
         first = self.seed("src/app.js")
         self.repo.gitlink("vendor/lib", first)
@@ -1210,7 +1203,6 @@ class ExtraPrefixTests(ActionTestCase):
             "extra-path-prefixes entry 'vendor/lib' passes through submodule",
         )
 
-    @unittest.expectedFailure
     def test_missing_extra_prefix_is_unresolved(self) -> None:
         self.seed("apps/web/src/app.js", "shared/package.json")
         self.repo.write("apps/web/src/app.js", b"two\n")
@@ -1224,7 +1216,6 @@ class ExtraPrefixTests(ActionTestCase):
             "extra-path-prefixes entry 'shared/package.json' is not a directory in HEAD",
         )
 
-    @unittest.expectedFailure
     def test_unchanged_symlink_in_extra_prefix_is_unresolved(self) -> None:
         self.seed("apps/web/src/app.js", "shared/x", "real/y")
         self.repo.symlink("shared/docs", "../real")
@@ -1246,7 +1237,6 @@ class ExtraFileTests(ActionTestCase):
             self.repo, ecosystems=ecosystems, extra_files=json.dumps(list(files))
         )
 
-    @unittest.expectedFailure
     def test_changed_extra_file_counts(self) -> None:
         self.seed("src/app.js", "docker/api.build", "x/y/docker/api.build")
         self.repo.write("docker/api.build", b"two\n")
@@ -1257,28 +1247,24 @@ class ExtraFileTests(ActionTestCase):
         self.assertEqual(outcome.sidecar["files"], ["docker/api.build"])
         self.assertIn("dependency file changed: 'docker/api.build'", outcome.log)
 
-    @unittest.expectedFailure
     def test_extra_file_is_exact_not_anchored(self) -> None:
         self.seed("src/app.js", "docker/api.build", "x/y/docker/api.build")
         self.repo.write("x/y/docker/api.build", b"two\n")
         self.repo.commit("two")
         self.assert_changed(self.run_files("docker/api.build"), False)
 
-    @unittest.expectedFailure
     def test_unchanged_extra_file_is_false(self) -> None:
         self.seed("src/app.js", "docker/api.build")
         self.repo.write("src/app.js", b"two\n")
         self.repo.commit("two")
         self.assert_changed(self.run_files("docker/api.build"), False)
 
-    @unittest.expectedFailure
     def test_deleted_extra_file_counts(self) -> None:
         self.seed("src/app.js", "docker/api.build")
         self.repo.remove("docker/api.build")
         self.repo.commit("drop")
         self.assert_changed(self.run_files("./docker//api.build"), True)
 
-    @unittest.expectedFailure
     def test_name_the_dialect_refuses(self) -> None:
         name = " docker/**/[api]?.build\\x\n "
         self.seed("src/app.js")
@@ -1292,7 +1278,6 @@ class ExtraFileTests(ActionTestCase):
             self.run_files(name.strip()), "is in neither HEAD's nor the base's tree"
         )
 
-    @unittest.expectedFailure
     def test_name_is_not_a_pattern(self) -> None:
         self.seed("src/app.js", "deps/*.lock", "deps/a.lock")
         self.repo.write("deps/a.lock", b"two\n")
@@ -1302,7 +1287,6 @@ class ExtraFileTests(ActionTestCase):
         self.repo.commit("three")
         self.assert_changed(self.run_files("deps/*.lock"), True)
 
-    @unittest.expectedFailure
     def test_extra_file_adds_to_patterns(self) -> None:
         self.seed("src/app.js", "docker/api.build")
         self.repo.write("package.json")
@@ -1310,7 +1294,6 @@ class ExtraFileTests(ActionTestCase):
         self.assert_changed(self.run_files("docker/api.build"), False)
         self.assert_changed(self.run_files("docker/api.build", ecosystems="node"), True)
 
-    @unittest.expectedFailure
     def test_extra_file_outside_repository_is_unresolved(self) -> None:
         self.seed("src/app.js")
         self.repo.commit("two")
@@ -1320,7 +1303,6 @@ class ExtraFileTests(ActionTestCase):
                 self.assert_unresolved(outcome, "extra-files entry '")
                 self.assertIn("' is outside the repository", outcome.outputs["reason"])
 
-    @unittest.expectedFailure
     def test_extra_file_in_neither_tree_is_unresolved(self) -> None:
         self.seed("src/app.js", "docker/api.build")
         self.repo.write("docker/api.build", b"two\n")
@@ -1332,7 +1314,6 @@ class ExtraFileTests(ActionTestCase):
                     "is in neither HEAD's nor the base's tree",
                 )
 
-    @unittest.expectedFailure
     def test_extra_file_in_base_tree_only_is_found(self) -> None:
         self.seed("src/app.js", "old/api.build")
         self.repo.remove("old/api.build")
@@ -1340,7 +1321,6 @@ class ExtraFileTests(ActionTestCase):
         self.repo.commit("drop")
         self.assert_changed(self.run_files("old/api.build"), True)
 
-    @unittest.expectedFailure
     def test_unchanged_link_above_extra_file_is_unresolved(self) -> None:
         self.seed("src/app.js", "real/api.build")
         self.repo.symlink("docker", "real")
@@ -1356,7 +1336,6 @@ class ExtraFileTests(ActionTestCase):
         self.repo.commit("dependency")
         self.assert_changed(self.run_files("docker/api.build", ecosystems="node"), True)
 
-    @unittest.expectedFailure
     def test_changed_link_above_extra_file_counts(self) -> None:
         self.seed("src/app.js", "real/api.build", "other/api.build")
         self.repo.symlink("docker", "real")
@@ -1368,7 +1347,6 @@ class ExtraFileTests(ActionTestCase):
         assert outcome.sidecar is not None
         self.assertEqual(outcome.sidecar["files"], ["docker"])
 
-    @unittest.expectedFailure
     def test_link_at_extra_file(self) -> None:
         self.seed("src/app.js", "a.build", "b.build")
         self.repo.symlink("api.build", "a.build")
@@ -1382,7 +1360,6 @@ class ExtraFileTests(ActionTestCase):
         self.repo.commit("retarget")
         self.assert_changed(self.run_files("api.build"), True)
 
-    @unittest.expectedFailure
     def test_submodule_above_extra_file(self) -> None:
         first = self.seed("src/app.js")
         self.repo.gitlink("vendor/lib", first)
@@ -1900,7 +1877,6 @@ class InputTests(ActionTestCase):
             self.run_action(self.repo, ecosystems="", patterns="\n"), "set 'ecosystems'"
         )
 
-    @unittest.expectedFailure
     def test_extra_files_alone_name_dependency_files(self) -> None:
         self.seed("package.json")
         self.assert_input_error(
@@ -1908,7 +1884,6 @@ class InputTests(ActionTestCase):
             "set 'ecosystems', 'patterns' or 'extra-files'",
         )
 
-    @unittest.expectedFailure
     def test_malformed_path_lists_fail(self) -> None:
         self.seed("package.json")
         cases = {
