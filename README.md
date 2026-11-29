@@ -57,6 +57,27 @@ steps:
 
 <!-- markdownlint-enable MD046 -->
 
+A project whose build also reads a directory outside `path-prefix`,
+such as an image whose build context is a sibling directory, names that
+directory in `extra-path-prefixes` rather than widening `path-prefix`
+to a common ancestor. A recipe whose name no pattern can express goes
+in `extra-files`:
+
+<!-- markdownlint-disable MD046 -->
+
+```yaml
+- name: 'Detect dependency changes'
+  id: dependencies
+  uses: lfreleng-actions/dependency-change-action@main
+  with:
+    ecosystems: 'python'
+    path-prefix: 'services/api'
+    extra-path-prefixes: '["libs/shared"]'
+    extra-files: '["docker/api.build"]'
+```
+
+<!-- markdownlint-enable MD046 -->
+
 Callers need `fetch-depth: 2` for `pull_request` and Gerrit runs, so that
 the parent of the checked-out commit is present.
 `checkout-gerrit-change-action` fetches depth 2 by default.
@@ -65,19 +86,30 @@ the parent of the checked-out commit is present.
 
 <!-- markdownlint-disable MD013 -->
 
-| Name             | Required | Default                  | Description                                                                                                          |
-| ---------------- | -------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| `ecosystems`     | No\*     | `''`                     | Comma-separated presets: `node`, `python`, `go`, `maven`, `gradle`, `rust`, `docker`. An unknown name fails the step |
-| `patterns`       | No\*     | `''`                     | Extra patterns, one per line, added to the presets                                                                   |
-| `path-prefix`    | No       | `.`                      | Project directory within the repository                                                                              |
-| `gerrit-refspec` | No       | `''`                     | Set on Gerrit-triggered runs; the checkout is then the change itself                                                 |
-| `base`           | No       | `''`                     | Explicit base commit, overriding event detection; a commit the checkout lacks gives an unresolved result             |
-| `output`         | No       | `dependency-change.json` | Sidecar path, relative to the working directory; a resolved result writes it, an unresolved one does not             |
-| `git`            | No       | `''`                     | Absolute git executable path, untrimmed; empty finds `git` on `PATH`. Anything but an executable file fails the step |
+| Name                  | Required | Default                  | Description                                                                                                          |
+| --------------------- | -------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `ecosystems`          | No\*     | `''`                     | Comma-separated presets: `node`, `python`, `go`, `maven`, `gradle`, `rust`, `docker`. An unknown name fails the step |
+| `patterns`            | No\*     | `''`                     | Extra patterns, one per line, added to the presets                                                                   |
+| `path-prefix`         | No       | `.`                      | Project directory within the repository                                                                              |
+| `extra-path-prefixes` | No       | `''`                     | JSON array of further project directories, each treated as `path-prefix` is                                          |
+| `extra-files`         | No\*     | `''`                     | JSON array of files, each a dependency file whatever its name, matched as a whole path                               |
+| `gerrit-refspec`      | No       | `''`                     | Set on Gerrit-triggered runs; the checkout is then the change itself                                                 |
+| `base`                | No       | `''`                     | Explicit base commit, overriding event detection; a commit the checkout lacks gives an unresolved result             |
+| `output`              | No       | `dependency-change.json` | Sidecar path, relative to the working directory; a resolved result writes it, an unresolved one does not             |
+| `git`                 | No       | `''`                     | Absolute git executable path, untrimmed; empty finds `git` on `PATH`. Anything but an executable file fails the step |
 
 <!-- markdownlint-enable MD013 -->
 
-\* Set `ecosystems`, `patterns`, or both.
+\* Set at least one of `ecosystems`, `patterns` and `extra-files`.
+
+`extra-path-prefixes` and `extra-files` each take a JSON array of
+non-empty strings, paths relative to the repository root; empty input,
+or `[]`, means none, and `.` names the repository root. Anything else,
+such as malformed JSON, another JSON type, a non-string element or an
+empty string, fails the step. JSON cannot carry a byte sequence that is
+not UTF-8, so a path that is not valid UTF-8 cannot appear in either
+input. With both empty, the action behaves as it did before they
+existed.
 
 The action normalises `output` lexically (`.`, `..`, repeated `/`) and
 reports that normalised path as `manifest`. It accepts an absolute
@@ -218,19 +250,37 @@ checkout's `.gitmodules` says, and each path matches as bytes.
   other character has a special meaning. A pattern using `**`, `?`, `[`,
   `]`, `\`, a leading `/`, or a `.` or `..` segment fails the step.
 
-The action normalises `path-prefix` lexically; it must stay inside the
-repository and must name a directory present in `HEAD`'s tree, with no
-symbolic link or submodule among its components. Any other prefix gives
-an unresolved result.
+Each entry of `extra-path-prefixes` is a further project directory.
+The action compiles every pattern, preset or extra, for `path-prefix`
+and for each extra prefix, and a changed path is a dependency file when
+it matches for any of them: at any depth inside any prefix, and above a
+prefix at that prefix's ancestors. A repeated entry, one equal to
+`path-prefix`, or one inside another prefix is harmless.
+
+The action normalises `path-prefix` and each extra prefix lexically;
+each must stay inside the repository and must name a directory present
+in `HEAD`'s tree, with no symbolic link or submodule among its
+components. Any other prefix gives an unresolved result whose reason
+names the input and the entry.
+
+Each entry of `extra-files` names one path, normalised lexically. A
+changed path is a dependency file when it equals an entry byte for
+byte; no pattern dialect applies, so an entry may hold any character a
+JSON string carries and is never split or trimmed. An entry that
+leaves the repository gives an unresolved result. So does an entry
+that names neither an entry of `HEAD`'s tree nor one of the base's and
+lies at or beneath no symbolic link or submodule in them, so a
+mistyped path never reads as unchanged.
 
 ## Symbolic links and submodules
 
 A symbolic link or submodule can stand in for a dependency file or a
 directory of them, and the action does not trust the checkout to say
 what it stands for. For every link or submodule, in the base tree or in
-`HEAD`'s, whose path a pattern could match at or beneath (any path
-inside `path-prefix`; above it, a path an anchored pattern reaches past,
-such as `buildSrc` or `gradle`):
+`HEAD`'s, whose path a pattern compiled for any prefix could match at
+or beneath (any path inside `path-prefix` or an extra prefix; above
+one, a path an anchored pattern reaches past, such as `buildSrc` or
+`gradle`), or that sits at or above an `extra-files` entry:
 
 - if the entry appears in the diff (added, deleted, retargeted, mode
   changed, or pointer moved), the result is `changed=true`, with or
@@ -239,11 +289,11 @@ such as `buildSrc` or `gradle`):
   entry, unless another change already proved `changed=true`: a matched
   dependency file, or another reachable entry that did change.
 
-A link or submodule at a strict ancestor of `path-prefix` counts as
-reachable too, since it stands in for the project directory itself: in
-`HEAD`'s tree it makes the prefix unresolved, and in the base tree alone
-it counts as a change. Links and submodules no pattern could reach cost
-nothing.
+A link or submodule at a strict ancestor of `path-prefix`, or of an
+extra prefix, counts as reachable too, since it stands in for the
+project directory itself: in `HEAD`'s tree it makes the prefix
+unresolved, and in the base tree alone it counts as a change. Links and
+submodules nothing could reach cost nothing.
 
 ## Presets
 
@@ -269,7 +319,8 @@ them at the cost of a strict run.
 
 `docker` covers the image recipe alone. A Docker lane building a Python
 application combines presets (`ecosystems: docker,python`) and passes a
-Dockerfile with a non-standard name through `patterns`.
+Dockerfile with a non-standard name through `patterns`, or names it
+by its path in `extra-files`.
 
 ## Implementation Details
 
