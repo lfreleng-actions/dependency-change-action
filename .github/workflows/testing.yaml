@@ -204,6 +204,72 @@ jobs:
           fi
           echo "Validated unresolved ✅"
 
+      # Extra prefixes and an exact file, with no preset or pattern:
+      # HEAD against itself is a proven false once every entry resolves.
+      - name: "Running local action: extra prefixes and files"
+        id: extras
+        uses: $/
+        with:
+          path-prefix: 'scripts'
+          extra-path-prefixes: '["tests", ".github/workflows"]'
+          extra-files: '["action.yaml", "tests/e2e/sbom-cyclonedx.json"]'
+          base: ${{ github.sha }}
+          output: 'reports/extras.json'
+
+      # An exact file in neither tree must not read as unchanged.
+      - name: "Running local action: missing extra file"
+        id: missing-file
+        uses: $/
+        with:
+          extra-path-prefixes: '["tests"]'
+          extra-files: '["action.yaml", "no/such/file"]'
+          base: ${{ github.sha }}
+          output: 'reports/missing-file.json'
+
+      - name: "Validated local action: extra prefixes and files"
+        shell: bash
+        env:
+          CHANGED: ${{ steps.extras.outputs.changed }}
+          BASE: ${{ steps.extras.outputs.base }}
+          MANIFEST: ${{ steps.extras.outputs.manifest }}
+          EXPECTED_BASE: ${{ github.sha }}
+          MISSING_CHANGED: ${{ steps.missing-file.outputs.changed }}
+          MISSING_REASON: ${{ steps.missing-file.outputs.reason }}
+          MISSING_MANIFEST: ${{ steps.missing-file.outputs.manifest }}
+        run: |
+          # Extra prefixes and files validation
+          fail() { echo "Error: $1 ❌"; exit 1; }
+          test "$CHANGED" = 'false' || fail "extras: not false"
+          test "$BASE" = "$EXPECTED_BASE" || fail "extras: base"
+          test "$MANIFEST" = 'reports/extras.json' || fail "extras: manifest"
+          test -f "$MANIFEST" || fail "extras: no sidecar"
+          test -z "$MISSING_CHANGED" || fail "missing file: changed not empty"
+          test -z "$MISSING_MANIFEST" || fail "missing file: manifest not empty"
+          test ! -e 'reports/missing-file.json' \
+            || fail "missing file: sidecar written"
+          expected="unresolved: extra-files entry 'no/such/file'"
+          expected="$expected is in neither HEAD's nor the base's tree"
+          test "$MISSING_REASON" = "$expected" \
+            || fail "missing file: unexpected reason '$MISSING_REASON'"
+          echo "Validated extra prefixes and files ✅"
+
+      # Anything but a JSON array of strings fails the step.
+      - name: "Running local action: malformed extra-files [Failure]"
+        uses: $/
+        id: extras-failure
+        continue-on-error: true
+        with:
+          ecosystems: 'python'
+          extra-files: 'action.yaml'
+
+      - name: "Error if malformed extra-files did NOT fail"
+        if: steps.extras-failure.outcome == 'success'
+        shell: bash
+        run: |
+          # Error if malformed extra-files did NOT fail
+          echo "Error: malformed extra-files did NOT fail ❌"
+          exit 1
+
       # yamllint disable-line rule:line-length
       - name: "Running local action: ${{ github.repository }} [Override Failure]"
         uses: $/
