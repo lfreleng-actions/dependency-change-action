@@ -1109,7 +1109,6 @@ class LinkResolutionTests(ActionTestCase):
             f"symbolic link '{link}' could stand for a dependency file",
         )
 
-    @unittest.expectedFailure
     def test_links_to_directory_without_dependency_file_cost_nothing(self) -> None:
         modules = "plugins/server/src/test/resources/modules"
         self.seed(
@@ -1140,7 +1139,6 @@ class LinkResolutionTests(ActionTestCase):
             outcome.log,
         )
 
-    @unittest.expectedFailure
     def test_changed_file_behind_link_is_changed(self) -> None:
         self.seed("apps/web/src/app.js", "shared/package.json")
         self.repo.symlink("apps/web/shared", "../../shared")
@@ -1176,7 +1174,6 @@ class LinkResolutionTests(ActionTestCase):
         self.repo.commit("change")
         self.assert_not_resolved("apps/web/shared", prefix="apps/web")
 
-    @unittest.expectedFailure
     def test_link_without_dependency_file_costs_nothing_when_changed(self) -> None:
         self.seed("src/app.js", "docs/a.md", "notes/b.md")
         self.repo.symlink("manual", "docs")
@@ -1189,7 +1186,6 @@ class LinkResolutionTests(ActionTestCase):
         self.repo.commit("remove")
         self.assert_changed(self.run_action(self.repo), False)
 
-    @unittest.expectedFailure
     def test_target_naming_nothing_costs_nothing(self) -> None:
         self.seed("src/app.js")
         self.repo.symlink("docs", "missing")
@@ -1198,7 +1194,6 @@ class LinkResolutionTests(ActionTestCase):
         self.change_elsewhere()
         self.assert_changed(self.run_action(self.repo), False)
 
-    @unittest.expectedFailure
     def test_slash_terminated_target_naming_file_costs_nothing(self) -> None:
         # On disk, 'payload.json/' fails with ENOTDIR: the link dangles.
         self.seed("src/app.js", "payload.json")
@@ -1286,7 +1281,6 @@ class LinkResolutionTests(ActionTestCase):
         self.change_elsewhere()
         self.assert_not_resolved("a/root")
 
-    @unittest.expectedFailure
     def test_missing_link_blob_in_partial_clone_is_unresolved(self) -> None:
         self.seed("src/app.js", "docs/a.md", "notes/b.md")
         self.repo.symlink("manual", "docs")
@@ -1578,7 +1572,6 @@ class ExtraFileTests(ActionTestCase):
         self.repo.commit("bump")
         self.assert_changed(self.run_files("vendor/lib/Dockerfile"), True)
 
-    @unittest.expectedFailure
     def test_extra_file_behind_link_counts(self) -> None:
         self.seed("src/app.js", "real/api.build")
         self.repo.symlink("docker", "real")
@@ -1590,7 +1583,6 @@ class ExtraFileTests(ActionTestCase):
         assert outcome.sidecar is not None
         self.assertEqual(outcome.sidecar["files"], ["real/api.build"])
 
-    @unittest.expectedFailure
     def test_extra_file_absent_behind_link_is_unresolved(self) -> None:
         self.seed("src/app.js", "real/x")
         self.repo.symlink("docker", "real")

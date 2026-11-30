@@ -189,6 +189,7 @@ class TreeEntry:
 
     mode: bytes
     path: bytes
+    oid: bytes = b""
 
     @property
     def kind(self) -> str:
@@ -206,13 +207,25 @@ def parse_tree(raw: bytes) -> list[TreeEntry]:
         parts = meta.split(b" ")
         if len(parts) != 3 or not path:
             raise Unresolved(f"unexpected tree record {display(record)}")
-        entries.append(TreeEntry(parts[0], path))
+        entries.append(TreeEntry(parts[0], path, parts[2]))
     return entries
 
 
 def list_tree(commit: bytes) -> list[TreeEntry]:
     """List every entry of ``commit``'s tree, links and submodules included."""
     return parse_tree(git("ls-tree", "-r", "-z", commit))
+
+
+def read_blob(oid: bytes) -> bytes:
+    """Return the content of blob ``oid`` from the object store, never the working tree.
+
+    In a partial clone without the blob, ``GIT_NO_LAZY_FETCH`` makes git
+    fail rather than fetch, and that is ``Unresolved`` like any other
+    missing object.
+    """
+    if not HEX_SHA_RE.match(oid):
+        raise Unresolved(f"unexpected object id '{display(oid)}'")
+    return git("cat-file", "blob", oid)
 
 
 def diff_commits(base: bytes, head: bytes) -> list[DiffEntry]:
