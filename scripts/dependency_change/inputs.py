@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import posixpath
 from collections.abc import Mapping
+from typing import cast
 
 from dependency_change.common import InputError, display, to_bytes
 from dependency_change.gitobjects import GIT_ON_PATH
@@ -27,6 +29,43 @@ def normalise_prefix(raw: bytes) -> bytes:
     if normalised == b".":
         return b""
     return normalised
+
+
+def normalise_file(raw: bytes) -> bytes:
+    """Normalise an ``extra-files`` entry lexically, never trimming it.
+
+    The repository root becomes ``b""``, which names no file.
+    """
+    normalised = posixpath.normpath(raw)
+    return b"" if normalised == b"." else normalised
+
+
+def read_path_list(env: Mapping[str, str], variable: str, name: str) -> list[bytes]:
+    """Read a JSON array of non-empty strings; empty input, or ``[]``, is none.
+
+    Each entry is encoded as UTF-8. JSON cannot carry a byte sequence that
+    is not UTF-8, so a lone surrogate is refused rather than escaped.
+    """
+    raw = env.get(variable, "")
+    if not raw.strip():
+        return []
+    try:
+        value: object = json.loads(raw)
+    except ValueError as exc:
+        raise InputError(f"{name} is not valid JSON: {exc}") from exc
+    if not isinstance(value, list):
+        raise InputError(f"{name} is not a JSON array of strings")
+    entries: list[bytes] = []
+    for index, item in enumerate(cast("list[object]", value)):
+        if not isinstance(item, str):
+            raise InputError(f"{name} entry {index} is not a string")
+        if not item:
+            raise InputError(f"{name} entry {index} is an empty string")
+        try:
+            entries.append(item.encode("utf-8"))
+        except UnicodeEncodeError as exc:
+            raise InputError(f"{name} entry {index} is not valid UTF-8") from exc
+    return entries
 
 
 def normalise_output(raw: bytes) -> tuple[bytes, tuple[bytes, ...]]:
@@ -92,10 +131,6 @@ def read_patterns(env: Mapping[str, str]) -> tuple[bytes, ...]:
         stripped = line.strip()
         if stripped:
             patterns.append(to_bytes(stripped))
-    if not patterns:
-        raise InputError(
-            "set 'ecosystems' or 'patterns'; neither names a dependency file"
-        )
     for pattern in patterns:
         validate_pattern(pattern)
     return tuple(dict.fromkeys(patterns))
@@ -107,6 +142,8 @@ class Inputs:
 
     patterns: tuple[bytes, ...]
     path_prefix: bytes
+    extra_path_prefixes: tuple[bytes, ...]
+    extra_files: tuple[bytes, ...]
     gerrit_refspec: str
     base: str
     output: bytes
@@ -122,9 +159,25 @@ class Inputs:
         output, components = normalise_output(
             to_bytes(env.get("INPUT_OUTPUT", "") or "dependency-change.json")
         )
+        patterns = read_patterns(env)
+        extra_prefixes = read_path_list(
+            env, "INPUT_EXTRA_PATH_PREFIXES", "extra-path-prefixes"
+        )
+        extra_files = read_path_list(env, "INPUT_EXTRA_FILES", "extra-files")
+        if not patterns and not extra_files:
+            raise InputError(
+                "set 'ecosystems', 'patterns' or 'extra-files'; "
+                "none names a dependency file"
+            )
         return cls(
-            patterns=read_patterns(env),
+            patterns=patterns,
             path_prefix=normalise_prefix(to_bytes(env.get("INPUT_PATH_PREFIX", "."))),
+            extra_path_prefixes=tuple(
+                dict.fromkeys(normalise_prefix(entry) for entry in extra_prefixes)
+            ),
+            extra_files=tuple(
+                dict.fromkeys(normalise_file(entry) for entry in extra_files)
+            ),
             gerrit_refspec=env.get("INPUT_GERRIT_REFSPEC", "").strip(),
             base=base,
             output=output,

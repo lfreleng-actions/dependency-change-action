@@ -25,6 +25,16 @@ inputs:
     description: "Project directory within the repository"
     required: false
     default: "."
+  extra-path-prefixes:
+    description: >-
+      JSON array of further project directories, treated as path-prefix is
+    required: false
+    default: ""
+  extra-files:
+    description: >-
+      JSON array of files that count as dependency files, matched exactly
+    required: false
+    default: ""
   gerrit-refspec:
     description: >-
       Set on Gerrit-triggered runs; the checkout is then the change itself
@@ -84,6 +94,8 @@ runs:
         INPUT_ECOSYSTEMS: ${{ inputs.ecosystems }}
         INPUT_PATTERNS: ${{ inputs.patterns }}
         INPUT_PATH_PREFIX: ${{ inputs.path-prefix }}
+        INPUT_EXTRA_PATH_PREFIXES: ${{ inputs.extra-path-prefixes }}
+        INPUT_EXTRA_FILES: ${{ inputs.extra-files }}
         INPUT_GERRIT_REFSPEC: ${{ inputs.gerrit-refspec }}
         INPUT_BASE: ${{ inputs.base }}
         INPUT_OUTPUT: ${{ inputs.output }}

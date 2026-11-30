@@ -214,6 +214,8 @@ class ActionTestCase(unittest.TestCase):
         ecosystems: str = "node",
         patterns: str = "",
         prefix: str = ".",
+        extra_prefixes: str = "",
+        extra_files: str = "",
         event: str = "pull_request",
         github_sha: str | None = None,
         before: str = "",
@@ -234,6 +236,8 @@ class ActionTestCase(unittest.TestCase):
             "INPUT_ECOSYSTEMS": ecosystems,
             "INPUT_PATTERNS": patterns,
             "INPUT_PATH_PREFIX": prefix,
+            "INPUT_EXTRA_PATH_PREFIXES": extra_prefixes,
+            "INPUT_EXTRA_FILES": extra_files,
             "INPUT_GERRIT_REFSPEC": gerrit,
             "INPUT_BASE": base,
             "INPUT_OUTPUT": output_text,
@@ -1092,6 +1096,285 @@ class LinkAndSubmoduleTests(ActionTestCase):
         self.assert_changed(self.run_action(self.repo), True)
 
 
+class ExtraPrefixTests(ActionTestCase):
+    """``extra-path-prefixes``: further project directories."""
+
+    def change(self, *paths: str) -> None:
+        for path in paths:
+            self.repo.write(path, b"changed\n")
+        self.repo.commit("change")
+
+    def test_manifest_in_extra_prefix_counts(self) -> None:
+        self.seed("apps/web/src/app.js", "shared/base/x", "libs/y")
+        self.change("shared/base/deep/package.json")
+        self.assert_changed(
+            self.run_action(
+                self.repo, prefix="apps/web", extra_prefixes='["shared/base"]'
+            ),
+            True,
+        )
+        self.change("libs/package.json")
+        self.assert_changed(
+            self.run_action(
+                self.repo, prefix="apps/web", extra_prefixes='["shared/base"]'
+            ),
+            False,
+        )
+
+    def test_pattern_anchored_at_extra_prefix_ancestor(self) -> None:
+        self.seed("apps/web/src/app.js", "tools/shared/base/x")
+        extra = '["tools/shared/base"]'
+        self.change("tools/package.json")
+        self.assert_changed(
+            self.run_action(self.repo, prefix="apps/web", extra_prefixes=extra), True
+        )
+        self.change("tools/other/package.json", "other/tools/package.json")
+        self.assert_changed(
+            self.run_action(self.repo, prefix="apps/web", extra_prefixes=extra), False
+        )
+
+    def test_repeated_and_nested_entries_are_harmless(self) -> None:
+        self.seed("apps/web/src/app.js", "apps/api/x", "shared/sub/x")
+        extra = '["apps/web", "./apps//web/src/", "shared", "shared/sub", "shared"]'
+        self.change("shared/sub/deep/package.json")
+        outcome = self.run_action(self.repo, prefix="apps/web", extra_prefixes=extra)
+        self.assert_changed(outcome, True)
+        assert outcome.sidecar is not None
+        self.assertEqual(outcome.sidecar["files"], ["shared/sub/deep/package.json"])
+        self.change("apps/api/package.json")
+        self.assert_changed(
+            self.run_action(self.repo, prefix="apps/web", extra_prefixes=extra), False
+        )
+
+    def test_dot_names_the_repository_root(self) -> None:
+        self.seed("apps/web/src/app.js")
+        self.change("libs/deep/package.json")
+        self.assert_changed(self.run_action(self.repo, prefix="apps/web"), False)
+        self.assert_changed(
+            self.run_action(self.repo, prefix="apps/web", extra_prefixes='["."]'),
+            True,
+        )
+
+    def test_empty_array_changes_nothing(self) -> None:
+        self.seed("apps/web/src/app.js")
+        self.change("libs/package.json")
+        for empty in ("", "[]", " [ ] ", "\n"):
+            with self.subTest(empty=empty):
+                self.assert_changed(
+                    self.run_action(
+                        self.repo,
+                        prefix="apps/web",
+                        extra_prefixes=empty,
+                        extra_files=empty,
+                    ),
+                    False,
+                )
+
+    def test_extra_prefix_outside_repository_is_unresolved(self) -> None:
+        self.seed("apps/web/package.json")
+        self.repo.commit("two")
+        for entry in ("../other", "apps/../..", "/apps/web"):
+            with self.subTest(entry=entry):
+                outcome = self.run_action(
+                    self.repo, prefix="apps/web", extra_prefixes=json.dumps([entry])
+                )
+                self.assert_unresolved(outcome, "extra-path-prefixes entry '")
+                self.assertIn("' is outside the repository", outcome.outputs["reason"])
+
+    def test_extra_prefix_through_link_is_unresolved(self) -> None:
+        self.seed("src/app.js", "real/package.json")
+        self.repo.symlink("apps/web", "../real")
+        self.repo.commit("link")
+        self.repo.write("real/package.json", b"two\n")
+        self.repo.commit("two")
+        self.assert_unresolved(
+            self.run_action(self.repo, prefix="src", extra_prefixes='["apps/web/sub"]'),
+            "extra-path-prefixes entry 'apps/web/sub' passes through symbolic link 'apps/web'",
+        )
+
+    def test_extra_prefix_through_submodule_is_unresolved(self) -> None:
+        first = self.seed("src/app.js")
+        self.repo.gitlink("vendor/lib", first)
+        self.repo.commit("gitlink")
+        self.repo.write("src/app.js", b"two\n")
+        self.repo.commit("two")
+        self.assert_unresolved(
+            self.run_action(self.repo, prefix="src", extra_prefixes='["vendor/lib"]'),
+            "extra-path-prefixes entry 'vendor/lib' passes through submodule",
+        )
+
+    def test_missing_extra_prefix_is_unresolved(self) -> None:
+        self.seed("apps/web/src/app.js", "shared/package.json")
+        self.repo.write("apps/web/src/app.js", b"two\n")
+        self.repo.commit("two")
+        self.assert_unresolved(
+            self.run_action(
+                self.repo,
+                prefix="apps/web",
+                extra_prefixes='["shared", "shared/package.json"]',
+            ),
+            "extra-path-prefixes entry 'shared/package.json' is not a directory in HEAD",
+        )
+
+    def test_unchanged_symlink_in_extra_prefix_is_unresolved(self) -> None:
+        self.seed("apps/web/src/app.js", "shared/x", "real/y")
+        self.repo.symlink("shared/docs", "../real")
+        self.repo.commit("link")
+        self.repo.write("apps/web/src/app.js", b"two\n")
+        self.repo.commit("two")
+        self.assert_changed(self.run_action(self.repo, prefix="apps/web"), False)
+        self.assert_unresolved(
+            self.run_action(self.repo, prefix="apps/web", extra_prefixes='["shared"]'),
+            "symbolic link 'shared/docs' could stand for a dependency file",
+        )
+
+
+class ExtraFileTests(ActionTestCase):
+    """``extra-files``: exact dependency files, whatever they are called."""
+
+    def run_files(self, *files: str, ecosystems: str = "") -> Outcome:
+        return self.run_action(
+            self.repo, ecosystems=ecosystems, extra_files=json.dumps(list(files))
+        )
+
+    def test_changed_extra_file_counts(self) -> None:
+        self.seed("src/app.js", "docker/api.build", "x/y/docker/api.build")
+        self.repo.write("docker/api.build", b"two\n")
+        self.repo.commit("two")
+        outcome = self.run_files("docker/api.build")
+        self.assert_changed(outcome, True)
+        assert outcome.sidecar is not None
+        self.assertEqual(outcome.sidecar["files"], ["docker/api.build"])
+        self.assertIn("dependency file changed: 'docker/api.build'", outcome.log)
+
+    def test_extra_file_is_exact_not_anchored(self) -> None:
+        self.seed("src/app.js", "docker/api.build", "x/y/docker/api.build")
+        self.repo.write("x/y/docker/api.build", b"two\n")
+        self.repo.commit("two")
+        self.assert_changed(self.run_files("docker/api.build"), False)
+
+    def test_unchanged_extra_file_is_false(self) -> None:
+        self.seed("src/app.js", "docker/api.build")
+        self.repo.write("src/app.js", b"two\n")
+        self.repo.commit("two")
+        self.assert_changed(self.run_files("docker/api.build"), False)
+
+    def test_deleted_extra_file_counts(self) -> None:
+        self.seed("src/app.js", "docker/api.build")
+        self.repo.remove("docker/api.build")
+        self.repo.commit("drop")
+        self.assert_changed(self.run_files("./docker//api.build"), True)
+
+    def test_name_the_dialect_refuses(self) -> None:
+        name = " docker/**/[api]?.build\\x\n "
+        self.seed("src/app.js")
+        self.repo.write(name)
+        self.repo.commit("add")
+        outcome = self.run_files(name)
+        self.assert_changed(outcome, True)
+        assert outcome.sidecar is not None
+        self.assertEqual(outcome.sidecar["files"], [name])
+        self.assert_unresolved(
+            self.run_files(name.strip()), "is in neither HEAD's nor the base's tree"
+        )
+
+    def test_name_is_not_a_pattern(self) -> None:
+        self.seed("src/app.js", "deps/*.lock", "deps/a.lock")
+        self.repo.write("deps/a.lock", b"two\n")
+        self.repo.commit("two")
+        self.assert_changed(self.run_files("deps/*.lock"), False)
+        self.repo.write("deps/*.lock", b"two\n")
+        self.repo.commit("three")
+        self.assert_changed(self.run_files("deps/*.lock"), True)
+
+    def test_extra_file_adds_to_patterns(self) -> None:
+        self.seed("src/app.js", "docker/api.build")
+        self.repo.write("package.json")
+        self.repo.commit("two")
+        self.assert_changed(self.run_files("docker/api.build"), False)
+        self.assert_changed(self.run_files("docker/api.build", ecosystems="node"), True)
+
+    def test_extra_file_outside_repository_is_unresolved(self) -> None:
+        self.seed("src/app.js")
+        self.repo.commit("two")
+        for entry in ("../x", "a/../../x", "/etc/passwd"):
+            with self.subTest(entry=entry):
+                outcome = self.run_files("src/app.js", entry)
+                self.assert_unresolved(outcome, "extra-files entry '")
+                self.assertIn("' is outside the repository", outcome.outputs["reason"])
+
+    def test_extra_file_in_neither_tree_is_unresolved(self) -> None:
+        self.seed("src/app.js", "docker/api.build")
+        self.repo.write("docker/api.build", b"two\n")
+        self.repo.commit("two")
+        for entry in ("docker/missing.build", "docker", "."):
+            with self.subTest(entry=entry):
+                self.assert_unresolved(
+                    self.run_files("docker/api.build", entry),
+                    "is in neither HEAD's nor the base's tree",
+                )
+
+    def test_extra_file_in_base_tree_only_is_found(self) -> None:
+        self.seed("src/app.js", "old/api.build")
+        self.repo.remove("old/api.build")
+        self.repo.write("src/app.js", b"two\n")
+        self.repo.commit("drop")
+        self.assert_changed(self.run_files("old/api.build"), True)
+
+    def test_unchanged_link_above_extra_file_is_unresolved(self) -> None:
+        self.seed("src/app.js", "real/api.build")
+        self.repo.symlink("docker", "real")
+        self.repo.symlink("docs", "real")
+        self.repo.commit("link")
+        self.repo.write("src/app.js", b"two\n")
+        self.repo.commit("two")
+        self.assert_unresolved(
+            self.run_files("docker/api.build"),
+            "symbolic link 'docker' could stand for a dependency file",
+        )
+        self.repo.write("package.json")
+        self.repo.commit("dependency")
+        self.assert_changed(self.run_files("docker/api.build", ecosystems="node"), True)
+
+    def test_changed_link_above_extra_file_counts(self) -> None:
+        self.seed("src/app.js", "real/api.build", "other/api.build")
+        self.repo.symlink("docker", "real")
+        self.repo.commit("link")
+        self.repo.symlink("docker", "other")
+        self.repo.commit("retarget")
+        outcome = self.run_files("docker/api.build")
+        self.assert_changed(outcome, True)
+        assert outcome.sidecar is not None
+        self.assertEqual(outcome.sidecar["files"], ["docker"])
+
+    def test_link_at_extra_file(self) -> None:
+        self.seed("src/app.js", "a.build", "b.build")
+        self.repo.symlink("api.build", "a.build")
+        self.repo.commit("link")
+        self.repo.write("src/app.js", b"two\n")
+        self.repo.commit("two")
+        self.assert_unresolved(
+            self.run_files("api.build"), "symbolic link 'api.build' could stand for"
+        )
+        self.repo.symlink("api.build", "b.build")
+        self.repo.commit("retarget")
+        self.assert_changed(self.run_files("api.build"), True)
+
+    def test_submodule_above_extra_file(self) -> None:
+        first = self.seed("src/app.js")
+        self.repo.gitlink("vendor/lib", first)
+        second = self.repo.commit("gitlink")
+        self.repo.write("src/app.js", b"two\n")
+        self.repo.commit("two")
+        self.assert_unresolved(
+            self.run_files("vendor/lib/Dockerfile"),
+            "submodule 'vendor/lib' could stand for",
+        )
+        self.repo.gitlink("vendor/lib", second)
+        self.repo.commit("bump")
+        self.assert_changed(self.run_files("vendor/lib/Dockerfile"), True)
+
+
 class SidecarTests(ActionTestCase):
     """The sidecar delete and write through descriptor-relative opens."""
 
@@ -1593,6 +1876,38 @@ class InputTests(ActionTestCase):
         self.assert_input_error(
             self.run_action(self.repo, ecosystems="", patterns="\n"), "set 'ecosystems'"
         )
+
+    def test_extra_files_alone_name_dependency_files(self) -> None:
+        self.seed("package.json")
+        self.assert_input_error(
+            self.run_action(self.repo, ecosystems="", extra_prefixes='["."]'),
+            "set 'ecosystems', 'patterns' or 'extra-files'",
+        )
+
+    def test_malformed_path_lists_fail(self) -> None:
+        self.seed("package.json")
+        cases = {
+            "[": "is not valid JSON",
+            "['a']": "is not valid JSON",
+            '"a"': "is not a JSON array of strings",
+            '{"a": 1}': "is not a JSON array of strings",
+            "null": "is not a JSON array of strings",
+            '["a", 1]': "entry 1 is not a string",
+            '[["a"]]': "entry 0 is not a string",
+            '["a", ""]': "entry 1 is an empty string",
+            '["\\udc80"]': "entry 0 is not valid UTF-8",
+        }
+        for raw, fragment in cases.items():
+            with self.subTest(input="extra-path-prefixes", raw=raw):
+                self.assert_input_error(
+                    self.run_action(self.repo, extra_prefixes=raw),
+                    f"extra-path-prefixes {fragment}",
+                )
+            with self.subTest(input="extra-files", raw=raw):
+                self.assert_input_error(
+                    self.run_action(self.repo, extra_files=raw),
+                    f"extra-files {fragment}",
+                )
 
     def test_rejected_pattern_characters(self) -> None:
         self.seed("package.json")

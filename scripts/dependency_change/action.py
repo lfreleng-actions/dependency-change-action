@@ -27,6 +27,8 @@ GUARDS: Mapping[str, str] = {
     "guard_prefix_inside_repository": "dependency_change.detect",
     "guard_prefix_not_through_link": "dependency_change.detect",
     "guard_prefix_in_tree": "dependency_change.detect",
+    "guard_file_inside_repository": "dependency_change.detect",
+    "guard_file_in_trees": "dependency_change.detect",
     "guard_reachable_entries_changed": "dependency_change.detect",
     "remove_sidecar": "dependency_change.action",
     "remove_partial": "dependency_change.sidecar",
