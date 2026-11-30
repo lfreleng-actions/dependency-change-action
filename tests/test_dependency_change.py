@@ -763,7 +763,7 @@ class NewlinePathTests(ActionTestCase):
         )
         assert outcome.sidecar is not None
         self.assertEqual(outcome.sidecar["files"], [path])
-        self.repo.symlink("##[warning]x", "src")
+        self.repo.symlink("##[warning]x", "/src")
         self.repo.commit("link")
         self.repo.write("src/app.js", b"two\n")
         self.repo.commit("two")
@@ -800,7 +800,7 @@ class NewlinePathTests(ActionTestCase):
 
     def test_newline_in_unresolved_reason_is_escaped(self) -> None:
         self.seed("src/app.js")
-        self.repo.symlink("::error::\nfile", "src/app.js")
+        self.repo.symlink("::error::\nfile", "/src/app.js")
         self.repo.commit("link")
         self.repo.write("src/app.js", b"two\n")
         self.repo.commit("two")
@@ -892,7 +892,7 @@ class LinkAndSubmoduleTests(ActionTestCase):
     """Symbolic links and submodules fail closed unless they changed."""
 
     def test_unchanged_symlink_inside_prefix_is_unresolved(self) -> None:
-        self.seed("src/app.js")
+        self.seed("src/app.js", "src/package.json")
         self.repo.symlink("docs", "src")
         self.repo.commit("link")
         self.repo.write("src/app.js", b"two\n")
@@ -911,7 +911,7 @@ class LinkAndSubmoduleTests(ActionTestCase):
         self.assertIn("dependency file changed: 'package.json'", outcome.log)
 
     def test_changed_link_a_pattern_reaches_beneath_is_changed(self) -> None:
-        self.seed("src/app.js", "real/x")
+        self.seed("src/app.js", "real/package.json")
         self.repo.symlink("docs", "real")
         self.repo.commit("link")
         outcome = self.run_action(self.repo)
@@ -924,16 +924,16 @@ class LinkAndSubmoduleTests(ActionTestCase):
         self.assertEqual(outcome.sidecar["files"], ["docs"])
 
     def test_retargeted_symlink_is_changed(self) -> None:
-        self.seed("src/app.js", "a.json", "b.json")
-        self.repo.symlink("deps", "a.json")
+        self.seed("src/app.js", "a/package.json", "b/package.json")
+        self.repo.symlink("deps", "a")
         self.repo.commit("link")
-        self.repo.symlink("deps", "b.json")
+        self.repo.symlink("deps", "b")
         self.repo.commit("retarget")
         self.assert_changed(self.run_action(self.repo), True)
 
     def test_removed_symlink_is_changed(self) -> None:
-        self.seed("src/app.js", "a.json")
-        self.repo.symlink("deps", "a.json")
+        self.seed("src/app.js", "a/package.json")
+        self.repo.symlink("deps", "a")
         self.repo.commit("link")
         self.repo.remove("deps")
         self.repo.commit("unlink")
@@ -1015,7 +1015,7 @@ class LinkAndSubmoduleTests(ActionTestCase):
         )
 
     def test_symlink_a_pattern_reaches_past_above_prefix_is_unresolved(self) -> None:
-        self.seed("apps/web/src/app.js", "real/x")
+        self.seed("apps/web/src/app.js", "real/libs.versions.toml")
         self.repo.symlink("gradle", "real")
         self.repo.symlink("buildSrc", "real")
         self.repo.commit("links")
@@ -1094,6 +1094,204 @@ class LinkAndSubmoduleTests(ActionTestCase):
         self.repo.write("src/app.js", b"two\n")
         self.repo.commit("drop")
         self.assert_changed(self.run_action(self.repo), True)
+
+
+class LinkResolutionTests(ActionTestCase):
+    """Symbolic links resolved to the files they lead to in the same tree."""
+
+    def change_elsewhere(self) -> None:
+        self.repo.write("src/app.js", b"changed\n")
+        self.repo.commit("change")
+
+    def assert_not_resolved(self, link: str, prefix: str = ".") -> None:
+        self.assert_unresolved(
+            self.run_action(self.repo, prefix=prefix),
+            f"symbolic link '{link}' could stand for a dependency file",
+        )
+
+    def test_links_to_directory_without_dependency_file_cost_nothing(self) -> None:
+        modules = "plugins/server/src/test/resources/modules"
+        self.seed(
+            "src/app.js",
+            "plugins/server/pom.xml",
+            "plugins/client/pom.xml",
+            "plugins/spi/pom.xml",
+            f"{modules}/a.yang",
+            f"{modules}/b/c.yang",
+        )
+        self.repo.symlink(
+            "plugins/client/src/test/resources/modules", f"../../../../../{modules}"
+        )
+        self.repo.symlink(
+            "plugins/spi/src/test/resources/modules", f"../../../../../{modules}/"
+        )
+        self.repo.symlink(
+            "plugins/client/src/test/resources/a.yang",
+            f"../../../../../{modules}/a.yang",
+        )
+        self.repo.commit("links")
+        self.change_elsewhere()
+        outcome = self.run_action(self.repo, ecosystems="maven")
+        self.assert_changed(outcome, False)
+        self.assertIn(
+            "symbolic link leads to no dependency file: "
+            "'plugins/client/src/test/resources/modules'",
+            outcome.log,
+        )
+
+    def test_changed_file_behind_link_is_changed(self) -> None:
+        self.seed("apps/web/src/app.js", "shared/package.json")
+        self.repo.symlink("apps/web/shared", "../../shared")
+        self.repo.commit("link")
+        self.repo.write("shared/package.json", b"two\n")
+        self.repo.commit("bump")
+        outcome = self.run_action(self.repo, prefix="apps/web")
+        self.assert_changed(outcome, True)
+        assert outcome.sidecar is not None
+        self.assertEqual(outcome.sidecar["files"], ["shared/package.json"])
+        self.assertIn(
+            "dependency file changed: 'shared/package.json' "
+            "through symbolic link 'apps/web/shared'",
+            outcome.log,
+        )
+
+    def test_link_retargeted_to_dependency_directory_is_changed(self) -> None:
+        self.seed("apps/web/src/app.js", "shared/package.json", "other/package.json")
+        self.repo.symlink("apps/web/shared", "../../shared")
+        self.repo.commit("link")
+        self.repo.symlink("apps/web/shared", "../../other")
+        self.repo.commit("retarget")
+        outcome = self.run_action(self.repo, prefix="apps/web")
+        self.assert_changed(outcome, True)
+        assert outcome.sidecar is not None
+        self.assertEqual(outcome.sidecar["files"], ["apps/web/shared"])
+
+    def test_unchanged_link_and_file_behind_it_is_unresolved(self) -> None:
+        self.seed("apps/web/src/app.js", "shared/package.json")
+        self.repo.symlink("apps/web/shared", "../../shared")
+        self.repo.commit("link")
+        self.repo.write("apps/web/src/app.js", b"two\n")
+        self.repo.commit("change")
+        self.assert_not_resolved("apps/web/shared", prefix="apps/web")
+
+    def test_link_without_dependency_file_costs_nothing_when_changed(self) -> None:
+        self.seed("src/app.js", "docs/a.md", "notes/b.md")
+        self.repo.symlink("manual", "docs")
+        self.repo.commit("add")
+        self.assert_changed(self.run_action(self.repo), False)
+        self.repo.symlink("manual", "notes/")
+        self.repo.commit("retarget")
+        self.assert_changed(self.run_action(self.repo), False)
+        self.repo.remove("manual")
+        self.repo.commit("remove")
+        self.assert_changed(self.run_action(self.repo), False)
+
+    def test_target_naming_nothing_costs_nothing(self) -> None:
+        self.seed("src/app.js")
+        self.repo.symlink("docs", "missing")
+        self.repo.symlink("package.json", "missing.json")
+        self.repo.commit("links")
+        self.change_elsewhere()
+        self.assert_changed(self.run_action(self.repo), False)
+
+    def test_slash_terminated_target_naming_file_costs_nothing(self) -> None:
+        # On disk, 'payload.json/' fails with ENOTDIR: the link dangles.
+        self.seed("src/app.js", "payload.json")
+        self.repo.symlink("package.json", "payload.json/")
+        self.repo.commit("link")
+        self.change_elsewhere()
+        self.assert_changed(self.run_action(self.repo), False)
+        self.repo.write("payload.json", b"two\n")
+        self.repo.commit("bump")
+        self.assert_changed(self.run_action(self.repo), False)
+
+    def test_absolute_target_is_not_resolved(self) -> None:
+        self.seed("src/app.js", "real/a.md")
+        self.repo.symlink("docs", "/real")
+        self.repo.commit("link")
+        self.change_elsewhere()
+        self.assert_not_resolved("docs")
+
+    def test_dotdot_after_directory_is_not_resolved(self) -> None:
+        self.seed("src/app.js", "real/a.md")
+        self.repo.symlink("docs", "src/../real")
+        self.repo.commit("link")
+        self.change_elsewhere()
+        self.assert_not_resolved("docs")
+
+    def test_nul_in_target_is_not_resolved(self) -> None:
+        # A symbolic link on disk ends its target at the NUL, so the blob
+        # is built in the index: read whole, it would name nothing.
+        self.seed("apps/web/src/app.js", "shared/package.json")
+        blob = self.repo.git("hash-object", "-w", "--stdin", stdin=b"../../shared\0x")
+        self.repo.git(
+            "update-index", "--add", "--cacheinfo", f"120000,{blob},apps/web/deps"
+        )
+        self.repo.commit("link")
+        self.repo.write("shared/package.json", b"two\n")
+        self.repo.commit("bump")
+        self.assert_not_resolved("apps/web/deps", prefix="apps/web")
+
+    def test_target_outside_repository_is_not_resolved(self) -> None:
+        self.seed("src/app.js")
+        self.repo.symlink("docs/manual", "../../outside")
+        self.repo.commit("link")
+        self.change_elsewhere()
+        self.assert_not_resolved("docs/manual")
+
+    def test_target_through_link_is_not_resolved(self) -> None:
+        self.seed("src/app.js", "real/sub/a.md")
+        self.repo.symlink("via", "real")
+        self.repo.symlink("docs", "via/sub")
+        self.repo.symlink("guide", "via")
+        self.repo.commit("links")
+        self.change_elsewhere()
+        self.assert_not_resolved("docs")
+        self.repo.remove("docs")
+        self.repo.commit("drop")
+        self.change_elsewhere()
+        self.assert_not_resolved("guide")
+
+    def test_link_beneath_target_is_not_resolved(self) -> None:
+        self.seed("src/app.js", "real/a.md", "other/b.md")
+        self.repo.symlink("real/inner", "../other")
+        self.repo.symlink("docs", "real")
+        self.repo.commit("links")
+        self.change_elsewhere()
+        self.assert_not_resolved("docs")
+
+    def test_submodule_beneath_target_is_not_resolved(self) -> None:
+        first = self.seed("apps/web/src/app.js", "real/a.md")
+        self.repo.gitlink("real/vendor", first)
+        self.repo.symlink("apps/web/docs", "../../real")
+        self.repo.commit("links")
+        self.repo.write("apps/web/src/app.js", b"two\n")
+        self.repo.commit("change")
+        self.assert_not_resolved("apps/web/docs", prefix="apps/web")
+
+    def test_link_to_own_ancestor_is_not_resolved(self) -> None:
+        self.seed("src/app.js", "a/b/x.md")
+        self.repo.symlink("a/b/up", "..")
+        self.repo.commit("link")
+        self.change_elsewhere()
+        self.assert_not_resolved("a/b/up")
+        self.repo.remove("a/b/up")
+        self.repo.symlink("a/root", "..")
+        self.repo.commit("root")
+        self.change_elsewhere()
+        self.assert_not_resolved("a/root")
+
+    def test_missing_link_blob_in_partial_clone_is_unresolved(self) -> None:
+        self.seed("src/app.js", "docs/a.md", "notes/b.md")
+        self.repo.symlink("manual", "docs")
+        self.repo.commit("link")
+        self.repo.symlink("manual", "notes")
+        self.repo.commit("retarget")
+        partial = self.repo.clone(self.tmp / "partial", object_filter="blob:none")
+        before = partial.object_count()
+        outcome = self.run_action(partial)
+        self.assert_unresolved(outcome, "git cat-file failed")
+        self.assertEqual(partial.object_count(), before, "the action fetched")
 
 
 class ExtraPrefixTests(ActionTestCase):
@@ -1217,7 +1415,7 @@ class ExtraPrefixTests(ActionTestCase):
         )
 
     def test_unchanged_symlink_in_extra_prefix_is_unresolved(self) -> None:
-        self.seed("apps/web/src/app.js", "shared/x", "real/y")
+        self.seed("apps/web/src/app.js", "shared/x", "real/package.json")
         self.repo.symlink("shared/docs", "../real")
         self.repo.commit("link")
         self.repo.write("apps/web/src/app.js", b"two\n")
@@ -1373,6 +1571,39 @@ class ExtraFileTests(ActionTestCase):
         self.repo.gitlink("vendor/lib", second)
         self.repo.commit("bump")
         self.assert_changed(self.run_files("vendor/lib/Dockerfile"), True)
+
+    def test_extra_file_behind_link_counts(self) -> None:
+        self.seed("src/app.js", "real/api.build")
+        self.repo.symlink("docker", "real")
+        self.repo.commit("link")
+        self.repo.write("real/api.build", b"two\n")
+        self.repo.commit("two")
+        outcome = self.run_files("docker/api.build")
+        self.assert_changed(outcome, True)
+        assert outcome.sidecar is not None
+        self.assertEqual(outcome.sidecar["files"], ["real/api.build"])
+
+    def test_extra_file_absent_behind_link_is_unresolved(self) -> None:
+        self.seed("src/app.js", "real/x")
+        self.repo.symlink("docker", "real")
+        self.repo.commit("link")
+        self.repo.write("src/app.js", b"two\n")
+        self.repo.commit("two")
+        self.assert_unresolved(
+            self.run_files("docker/api.build"),
+            "extra-files entry 'docker/api.build' is in neither",
+        )
+
+    def test_extra_file_beneath_unresolvable_link_is_found(self) -> None:
+        self.seed("src/app.js", "real/x")
+        self.repo.symlink("docker", "/real")
+        self.repo.commit("link")
+        self.repo.write("src/app.js", b"two\n")
+        self.repo.commit("two")
+        self.assert_unresolved(
+            self.run_files("docker/api.build"),
+            "symbolic link 'docker' could stand for a dependency file",
+        )
 
 
 class SidecarTests(ActionTestCase):

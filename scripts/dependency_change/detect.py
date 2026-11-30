@@ -24,6 +24,12 @@ from dependency_change.gitobjects import (
     using_git,
 )
 from dependency_change.inputs import Inputs
+from dependency_change.links import (
+    Destination,
+    at_or_beneath,
+    judge_links,
+    resolve_links,
+)
 from dependency_change.patterns import Pattern, compile_pattern
 
 NULL_SHA_RE = re.compile(r"^0+$")
@@ -122,25 +128,32 @@ def guard_file_inside_repository(path: bytes) -> None:
         )
 
 
-def at_or_beneath(path: bytes, directory: bytes) -> bool:
-    """Whether ``path`` is ``directory`` or lies beneath it."""
-    return path == directory or path.startswith(directory + b"/")
-
-
-def guard_file_in_trees(path: bytes, trees: Iterable[Sequence[TreeEntry]]) -> None:
+def guard_file_in_trees(
+    path: bytes,
+    trees: Iterable[Sequence[TreeEntry]],
+    destinations: Iterable[Mapping[bytes, Destination]],
+) -> None:
     """Refuse an ``extra-files`` entry neither ``HEAD`` nor the base holds.
 
     A mistyped path would otherwise never change and read as "unchanged".
-    An entry at or beneath a symbolic link or submodule counts as found:
+    An entry beneath a symbolic link that resolves in a tree is found there
+    only when it is one of the link's virtual paths; ``destinations`` holds
+    each tree's resolved links, in the order of ``trees``. An entry at or
+    beneath a submodule or a link that cannot be resolved counts as found:
     the link and submodule rule then decides it.
     """
-    for tree in trees:
+    for tree, resolved in zip(trees, destinations, strict=True):
         for entry in tree:
             if entry.path == path:
                 return
-            if entry.mode in (LINK_MODE, SUBMODULE_MODE) and at_or_beneath(
+            if entry.mode not in (LINK_MODE, SUBMODULE_MODE) or not at_or_beneath(
                 path, entry.path
             ):
+                continue
+            destination = resolved.get(entry.path)
+            if entry.mode == SUBMODULE_MODE or destination is None:
+                return
+            if any(virtual == path for virtual, _ in destination):
                 return
     raise Unresolved(
         f"extra-files entry '{display(path)}' is in neither HEAD's nor the base's tree"
@@ -233,37 +246,59 @@ def compare(inputs: Inputs, env: Mapping[str, str]) -> Result:
 
     base = choose_base(inputs, env)
     base_tree = list_tree(base)
-    for path in inputs.extra_files:
-        guard_file_in_trees(path, (head_tree, base_tree))
-    diff = diff_commits(base, head)
-
     patterns = [
         compile_pattern(source, prefix)
         for prefix in prefixes
         for source in inputs.patterns
     ]
     files = set(inputs.extra_files)
+    trees = (base_tree, head_tree)
+    reachable = reachable_entries(trees, patterns, inputs.extra_files)
+    destinations = [resolve_links(tree, reachable) for tree in trees]
+    for path in inputs.extra_files:
+        guard_file_in_trees(path, (head_tree, base_tree), destinations[::-1])
+    diff = diff_commits(base, head)
     changed_paths = {entry.path for entry in diff}
+
+    def counts(path: bytes) -> bool:
+        return path in files or any(pattern.matches(path) for pattern in patterns)
+
+    leads_to, free = judge_links(reachable, trees, destinations, counts)
     matched: list[bytes] = []
     for entry in diff:
-        if entry.path in files or any(
-            pattern.matches(entry.path) for pattern in patterns
-        ):
+        if entry.path not in free and counts(entry.path):
             matched.append(entry.path)
             log(f"dependency file changed: '{display(entry.path)}'")
 
     # A changed link or submodule a pattern or exact file could reach counts
-    # as a change; an unchanged one leaves the result unproven unless a file
-    # already did.
-    reachable = reachable_entries((base_tree, head_tree), patterns, inputs.extra_files)
+    # as a change; so does a changed file a resolved link leads to. An
+    # unchanged one leaves the result unproven unless a file already did.
+    pending: list[TreeEntry] = []
     for tree_entry in reachable:
-        if tree_entry.path in changed_paths and tree_entry.path not in matched:
-            matched.append(tree_entry.path)
-            log(
-                f"{tree_entry.kind} changed where a dependency file could be: '{display(tree_entry.path)}'"
-            )
+        if tree_entry.path in free:
+            continue
+        if tree_entry.path in changed_paths:
+            if tree_entry.path not in matched:
+                matched.append(tree_entry.path)
+                log(
+                    f"{tree_entry.kind} changed where a dependency file could be: '{display(tree_entry.path)}'"
+                )
+            continue
+        behind = [
+            real
+            for _, real in leads_to.get(tree_entry.path, ())
+            if real in changed_paths
+        ]
+        for real in dict.fromkeys(behind):
+            if real not in matched:
+                matched.append(real)
+                log(
+                    f"dependency file changed: '{display(real)}' through symbolic link '{display(tree_entry.path)}'"
+                )
+        if not behind:
+            pending.append(tree_entry)
     if not matched:
-        guard_reachable_entries_changed(reachable, changed_paths)
+        guard_reachable_entries_changed(pending, changed_paths)
 
     short = base[:12].decode("ascii")
     if matched:

@@ -60,12 +60,30 @@ TARGETS: dict[str, tuple[str, ...]] = {
     ),
     "guard_file_in_trees": (
         "ExtraFileTests.test_extra_file_in_neither_tree_is_unresolved",
+        "ExtraFileTests.test_extra_file_absent_behind_link_is_unresolved",
+    ),
+    "guard_link_target_canonical": (
+        "LinkResolutionTests.test_absolute_target_is_not_resolved",
+        "LinkResolutionTests.test_dotdot_after_directory_is_not_resolved",
+        "LinkResolutionTests.test_nul_in_target_is_not_resolved",
+    ),
+    "guard_link_target_inside_repository": (
+        "LinkResolutionTests.test_target_outside_repository_is_not_resolved",
+    ),
+    "guard_link_target_not_through_link": (
+        "LinkResolutionTests.test_target_through_link_is_not_resolved",
+    ),
+    "guard_no_link_beneath_target": (
+        "LinkResolutionTests.test_link_beneath_target_is_not_resolved",
+        "LinkResolutionTests.test_submodule_beneath_target_is_not_resolved",
+        "LinkResolutionTests.test_link_to_own_ancestor_is_not_resolved",
     ),
     "guard_reachable_entries_changed": (
         "LinkAndSubmoduleTests.test_unchanged_symlink_inside_prefix_is_unresolved",
         "ExtraPrefixTests.test_unchanged_symlink_in_extra_prefix_is_unresolved",
         "ExtraFileTests.test_unchanged_link_above_extra_file_is_unresolved",
         "ExtraFileTests.test_submodule_above_extra_file",
+        "LinkResolutionTests.test_unchanged_link_and_file_behind_it_is_unresolved",
     ),
     "remove_sidecar": ("SidecarTests.test_planted_sidecar_is_removed",),
     "remove_partial": (
