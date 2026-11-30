@@ -16,9 +16,10 @@ applies its strict gate when the dependency set may have moved, and
 relaxes it otherwise.
 
 The action reads git objects and never the working tree: it compares a
-base commit against `HEAD` with `git diff` and `git ls-tree`, and treats
-every path as bytes. When it cannot prove what the change touched, it
-reports an unresolved result, which the consumer gates as it does today.
+base commit against `HEAD` with `git diff` and `git ls-tree`, reads a
+symbolic link's target with `git cat-file`, and treats every path as
+bytes. When it cannot prove what the change touched, it reports an
+unresolved result, which the consumer gates as it does today.
 
 It runs on `ubuntu-latest` and `macos-latest`. A commit-pinned
 `actions/setup-python` step selects Python 3.13, from the runner's tool
@@ -268,19 +269,57 @@ changed path is a dependency file when it equals an entry byte for
 byte; no pattern dialect applies, so an entry may hold any character a
 JSON string carries and is never split or trimmed. An entry that
 leaves the repository gives an unresolved result. So does an entry
-that names neither an entry of `HEAD`'s tree nor one of the base's and
-lies at or beneath no symbolic link or submodule in them, so a
-mistyped path never reads as unchanged.
+that names neither an entry of `HEAD`'s tree nor one of the base's,
+nor a path a symbolic link or submodule in them could stand for (see
+below), so a mistyped path never reads as unchanged.
 
 ## Symbolic links and submodules
 
 A symbolic link or submodule can stand in for a dependency file or a
-directory of them, and the action does not trust the checkout to say
-what it stands for. For every link or submodule, in the base tree or in
-`HEAD`'s, whose path a pattern compiled for any prefix could match at
-or beneath (any path inside `path-prefix` or an extra prefix; above
-one, a path an anchored pattern reaches past, such as `buildSrc` or
-`gradle`), or that sits at or above an `extra-files` entry:
+directory of them. The action never follows a link in the working tree;
+it reads a link's target from the tree that holds it, the base's or
+`HEAD`'s. A link or submodule in either tree is reachable when a
+pattern compiled for any prefix could match at or beneath its
+path (any path inside `path-prefix` or an extra prefix; above one, a
+path an anchored pattern reaches past, such as `buildSrc` or
+`gradle`), or when it sits at or above an `extra-files` entry.
+
+A reachable symbolic link resolves in a tree when these five hold:
+
+1. its target is neither empty nor absolute, and holds no NUL byte;
+2. its target is canonical: any `..` segments come first, then ordinary
+   segments, with no `.` segment and no empty one apart from a trailing
+   `/`;
+3. the target, resolved against the link's directory, stays inside the
+   repository;
+4. no component of the resolved path, the target itself included, is a
+   symbolic link or submodule in that tree;
+5. nothing at or beneath the target in that tree is a symbolic link or
+   submodule, which also refuses a link to one of its own ancestors.
+
+Each file a resolved link leads to has a virtual path: the link's own
+path for a target that is a file, or the link's path followed by the
+file's path below a target directory. A target that names nothing
+leads to no file, nor does a target with a trailing `/` that names a
+file, since a checkout's link then dangles. A virtual path counts when
+a pattern, compiled for any prefix, matches it or when it equals an
+`extra-files` entry.
+
+For a reachable link that resolves in every tree holding it:
+
+- when no virtual path counts in any of those trees, the link costs
+  nothing, even when the change adds, removes or retargets it;
+- when one counts and the link is in the diff, the result is
+  `changed=true`;
+- when one counts and the diff holds the file behind it, the result is
+  `changed=true`, `files` lists that file's real path, and the log
+  names the link that leads to it;
+- otherwise the action reports unresolved, with a reason naming the
+  link, unless another change already proved `changed=true`.
+
+Every other reachable entry, a submodule or a link that does not
+resolve in a tree holding it, keeps the stricter rule; the log names
+the condition a link failed:
 
 - if the entry appears in the diff (added, deleted, retargeted, mode
   changed, or pointer moved), the result is `changed=true`, with or
@@ -289,11 +328,18 @@ one, a path an anchored pattern reaches past, such as `buildSrc` or
   entry, unless another change already proved `changed=true`: a matched
   dependency file, or another reachable entry that did change.
 
+Where a link resolves in a tree, the action finds an `extra-files`
+entry beneath it in that tree when the entry equals one of the link's
+virtual paths there, and nowhere else; beneath a submodule or a link
+that does not resolve, the entry counts as found. When the clone lacks
+a link's own object, as a partial clone can, the action reports
+unresolved.
+
 A link or submodule at a strict ancestor of `path-prefix`, or of an
 extra prefix, counts as reachable too, since it stands in for the
 project directory itself: in `HEAD`'s tree it makes the prefix
-unresolved, and in the base tree alone it counts as a change. Links and
-submodules nothing could reach cost nothing.
+unresolved, and in the base tree alone it counts under the rules above.
+Links and submodules nothing could reach cost nothing.
 
 ## Presets
 
