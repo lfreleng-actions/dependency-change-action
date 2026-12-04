@@ -392,3 +392,21 @@ real git repositories in temporary directories, and
 `tests/test_mutation.py` disables each fail-closed guard, each setting
 in git's environment and the `GIT_*` filter in turn to check that a
 test notices.
+
+Three [Atheris](https://github.com/google/atheris) harnesses fuzz the
+code that reads strings from the change or the workflow:
+`tests/fuzz_patterns.py` the pattern dialect, `tests/fuzz_links.py`
+the symbolic-link target guards, and `tests/fuzz_inputs.py` the
+`output` and `extra-files` inputs and the escaping of paths in log
+lines. Each checks every answer against the contract the code
+documents, with a reference of its own. The organisation's daily fuzz
+job runs them; `tests/test_fuzz.py` replays their seeds in the test
+suite without Atheris. To fuzz by hand, install Atheris
+(`pip install atheris`) and run a harness from the repository root,
+with libFuzzer options and corpus directories, or with input files to
+replay each one once:
+
+```bash
+python3 tests/fuzz_patterns.py -max_total_time=60
+python3 tests/fuzz_patterns.py crash-0123abcd
+```
