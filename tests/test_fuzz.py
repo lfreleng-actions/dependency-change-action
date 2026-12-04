@@ -1,0 +1,184 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 The Linux Foundation
+
+"""Replay the fuzz harnesses' seeds and show each oracle rejects a wrong answer.
+
+None of this needs a fuzzing engine: the harnesses import theirs only
+when run as scripts.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from types import ModuleType
+from typing import cast
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+import fuzz_links  # noqa: E402
+import fuzz_patterns  # noqa: E402
+from dependency_change.common import InputError  # noqa: E402
+from dependency_change.patterns import compile_pattern  # noqa: E402
+from fuzz_support import ContractBreach, with_seeds  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+HARNESSES: tuple[ModuleType, ...] = (fuzz_patterns, fuzz_links)
+
+
+class SeedReplayTest(unittest.TestCase):
+    """Every seed holds under its harness's checks."""
+
+    def test_seeds_hold(self) -> None:
+        for harness in HARNESSES:
+            for index, seed in enumerate(harness.SEEDS):
+                with self.subTest(harness=harness.__name__, seed=index):
+                    harness.fuzz_one(seed)
+
+
+class HarnessContractTest(unittest.TestCase):
+    """The harnesses meet the organisation's harness contract."""
+
+    def test_only_harnesses_carry_the_discovery_marker(self) -> None:
+        marker = "import " + "atheris"
+        listed = subprocess.run(
+            ["git", "ls-files", "-z", "--", "*.py"],
+            cwd=ROOT,
+            capture_output=True,
+            check=True,
+        ).stdout.split(b"\0")
+        found = {
+            name.decode()
+            for name in listed
+            if name
+            and any(
+                marker in line
+                for line in (ROOT / name.decode())
+                .read_text(encoding="utf-8")
+                .splitlines()
+            )
+        }
+        expected = {f"tests/{harness.__name__}.py" for harness in HARNESSES}
+        self.assertEqual(found, expected)
+
+    def test_seed_directory_follows_the_arguments(self) -> None:
+        args = with_seeds(["harness", "-runs=0", "corpus"], (b"a", b"bc"), "test")
+        self.addCleanup(shutil.rmtree, args[-1])
+        self.assertEqual(args[:3], ["harness", "-runs=0", "corpus"])
+        seeds = sorted(path.read_bytes() for path in Path(args[-1]).iterdir())
+        self.assertEqual(seeds, [b"a", b"bc"])
+        named = ["harness", str(Path(__file__))]
+        self.assertEqual(with_seeds(named, (b"a",), "test"), named)
+
+
+class PatternOracleTest(unittest.TestCase):
+    """Each pattern oracle rejects a deliberately wrong answer."""
+
+    def test_validation_oracle(self) -> None:
+        check = fuzz_patterns.check_validation
+        cases: tuple[tuple[bytes, object], ...] = (
+            (b"a/b/", ((b"a", b"b"), False)),
+            (b"a/b", ((b"a",), False)),
+            (b"a/b", ((b"b", b"a"), False)),
+            (b"a", ((b"a",), 0)),
+            (b"a", InputError("refused")),
+            (b"**/a", ((b"**", b"a"), False)),
+            (b"a/./b", ((b"a", b".", b"b"), False)),
+        )
+        for source, wrong in cases:
+            with self.subTest(source=source), self.assertRaises(ContractBreach):
+                check(source, cast("fuzz_patterns.Validated", wrong))
+
+    def test_compilation_oracle(self) -> None:
+        check = fuzz_patterns.check_compilation
+        with self.assertRaises(ContractBreach):
+            check(b"a/../b", compile_pattern(b"a", b""))
+        with self.assertRaises(ContractBreach):
+            check(b"a", InputError("refused"))
+        with self.assertRaises(ContractBreach):
+            check(b"a", compile_pattern(b"b", b""))
+
+    def test_match_oracle(self) -> None:
+        check = fuzz_patterns.check_match
+        for source, prefix, path, wrong in (
+            (b"package.json", b"proj", b"other/package.json", True),
+            (b"package.json", b"a/b", b"a/x/package.json", True),
+            (b"package.json", b"proj", b"proj/x/package.json", False),
+            (b"package.json", b"a/b", b"a/package.json", False),
+            (b"x/*.txt", b"", b"x/a/b.txt", True),
+            (b"buildSrc/", b"", b"buildSrc", True),
+            (b"buildSrc/", b"", b"buildSrc/a/b", False),
+        ):
+            with self.subTest(path=path), self.assertRaises(ContractBreach):
+                check(source, prefix, path, wrong)
+
+    def test_beneath_oracle(self) -> None:
+        check = fuzz_patterns.check_beneath
+        for source, prefix, path, wrong in (
+            (b"a/b/c", b"", b"a", False),
+            (b"package.json", b"proj/sub", b"proj", False),
+            (b"package.json", b"proj", b"other", True),
+            (b"a/b/c", b"proj", b"x", True),
+            (b"buildSrc/", b"lib", b"buildSrc/deep", False),
+        ):
+            with self.subTest(path=path), self.assertRaises(ContractBreach):
+                check(source, prefix, path, wrong)
+
+    def test_newline_oracle(self) -> None:
+        with self.assertRaises(ContractBreach):
+            fuzz_patterns.check_newline(b"package.json", b"package.json", True)
+
+
+class LinkOracleTest(unittest.TestCase):
+    """Each link oracle rejects a deliberately wrong answer."""
+
+    def test_canonical_oracle(self) -> None:
+        check = fuzz_links.check_canonical
+        for target, wrong in (
+            (b"a/../b", True),
+            (b"./a", True),
+            (b"a//b", True),
+            (b"/etc", True),
+            (b"", True),
+            (b"a\0", True),
+            (b"../a/", False),
+            (b"...", False),
+        ):
+            with self.subTest(target=target), self.assertRaises(ContractBreach):
+                check(target, wrong)
+
+    def test_destination_oracle(self) -> None:
+        check = fuzz_links.check_destination
+        for link, target, wrong in (
+            (b"a/b/l", b"../x", b"x"),
+            (b"a/b/l", b"../x", b"a/b/x"),
+            (b"l", b"../x", b"x"),
+            (b"a/l", b"..", b"."),
+            (b"a/l", b"x/", b"a/x/"),
+        ):
+            with self.subTest(target=target), self.assertRaises(ContractBreach):
+                check(link, target, wrong)
+
+    def test_inside_oracle(self) -> None:
+        check = fuzz_links.check_inside
+        for link, target, wrong in (
+            (b"l", b"../x", True),
+            (b"a/l", b"../../x", True),
+            (b"a/l", b"../x", False),
+            (b"a/l", b"..", False),
+        ):
+            with self.subTest(target=target), self.assertRaises(ContractBreach):
+                check(link, target, wrong)
+
+    def test_resolved_oracle(self) -> None:
+        for destination in (b"a//b", b"a/./b", b"../a", b"a/"):
+            with self.subTest(destination=destination):
+                with self.assertRaises(ContractBreach):
+                    fuzz_links.check_resolved(destination)
+
+
+if __name__ == "__main__":
+    unittest.main()
