@@ -12,6 +12,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+import tracemalloc
 import unittest
 from pathlib import Path
 from types import ModuleType
@@ -130,6 +131,50 @@ class PatternOracleTest(unittest.TestCase):
     def test_newline_oracle(self) -> None:
         with self.assertRaises(ContractBreach):
             fuzz_patterns.check_newline(b"package.json", b"package.json", True)
+
+
+class PatternWildcardTest(unittest.TestCase):
+    """Matching and compiling stay fast for long, many-``*`` patterns."""
+
+    def test_many_wildcards_do_not_backtrack(self) -> None:
+        # Run apart, so a matcher that backtracks fails here, not hangs.
+        script = (
+            "from dependency_change.patterns import compile_pattern\n"
+            "pattern = compile_pattern(b'*a' * 20 + b'b', b'')\n"
+            "path = b'a' * 100\n"
+            "print(pattern.matches(path), pattern.matches(path + b'b'),"
+            " pattern.matches(b'a' * 19 + b'b'))\n"
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=ROOT / "scripts",
+            capture_output=True,
+            check=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(done.stdout, "False True False\n")
+
+    def test_long_pattern_under_deep_prefix_stays_small(self) -> None:
+        # Repeating each leading run under each ancestor built 11 MB here.
+        source = b"*a" * 1800 + b"b" + b"/a" * 23
+        compiled = compile_pattern(source, b"/".join([b"p"] * 24))
+        self.assertLess(len(compiled.beneath_re.pattern), 1_000_000)
+        run = b"a" * 1800 + b"b" + b"/a" * 22
+        self.assertTrue(compiled.could_match_beneath(b"p/p/" + run))
+        self.assertFalse(compiled.could_match_beneath(b"p/q/" + run))
+
+    def test_long_pattern_at_root_builds_no_leading_runs(self) -> None:
+        # The root has no ancestors; building its leading runs anyway took
+        # about 4 MB here for a beneath_re of '.*'.
+        source = b"/".join([b"a"] * 2000)
+        tracemalloc.start()
+        try:
+            compile_pattern(source, b"")
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 1_000_000)
 
 
 class LinkOracleTest(unittest.TestCase):

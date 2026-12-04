@@ -28,9 +28,10 @@ are dropped, so the prefix is a normalised relative path (``b""`` for
 the root) and the path is one git could list; an empty path becomes
 ``package.json``. The pattern and the prefix are cut to their first
 ``MAX_SEGMENTS`` segments: the regex ``compile_pattern`` builds grows with
-the prefix's depth times the square of the pattern's segments, and a
-600-segment pattern under a 400-deep prefix does not compile within the
-engine's time limit. Real patterns and prefixes are a few segments deep.
+the square of the prefix's depth plus the pattern's length times its
+segments, and a 2,000-segment pattern under a 1,000-deep prefix does not
+compile within the harness's time limit. Real patterns and prefixes are a
+few segments deep.
 
 Run from the repository root, with Atheris installed::
 
@@ -87,6 +88,11 @@ SEEDS: tuple[bytes, ...] = (
     b"a//b\0\0a/b",
     b"\0\0x",
     b"/\0\0x",
+    # Many '*' once backtracked through every split of the segment.
+    b"*a" * 20 + b"b\0\0" + b"a" * 100,
+    b"*a" * 20 + b"b\0\0" + b"a" * 100 + b"b",
+    # Every leading run of a long pattern once repeated under each ancestor.
+    b"*a" * 1800 + b"b" + b"/a" * 23 + b"\0" + b"/".join([b"p"] * 24) + b"\0x",
     # The longest seed sets the size of the inputs the engine generates.
     b"/".join([b"d*"] * MAX_SEGMENTS)
     + b"\0"

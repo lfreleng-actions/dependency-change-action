@@ -126,7 +126,14 @@ def validate_pattern(source: bytes) -> tuple[tuple[bytes, ...], bool]:
 
 def segment_regex(segment: bytes) -> bytes:
     """Compile one segment: ``*`` matches within the segment, all else literally."""
-    return b"[^/]*".join(re.escape(part) for part in segment.split(b"*"))
+    parts = [re.escape(part) for part in segment.split(b"*")]
+    if len(parts) == 1:
+        return parts[0]
+    # The earliest place each inner part fits leaves the most room for the
+    # rest, so an atomic group commits to it; letting the regex retry every
+    # place makes a pattern with many '*' exponential in the segment length.
+    inner = b"".join(b"(?>[^/]*?" + part + b")" for part in parts[1:-1])
+    return parts[0] + inner + b"[^/]*" + parts[-1]
 
 
 def path_regex(segments: tuple[bytes, ...]) -> bytes:
@@ -165,15 +172,18 @@ def compile_pattern(source: bytes, prefix: bytes) -> Pattern:
     # prefix, every strict ancestor of the prefix (a link or submodule
     # there stands in for the project directory itself), and above the
     # prefix the leading segments of the pattern, or the whole directory
-    # and everything below it for a directory pattern.
+    # and everything below it for a directory pattern. The ancestors share
+    # one alternation, so the regex grows with the ancestors plus the
+    # leading runs, not with their product. The root prefix has no
+    # ancestors, so its leading runs are never built.
     beneath = [re.escape(prefix) + rb"(?:/.*)?" if prefix else rb".*"]
-    for ancestor in ancestors:
-        anchor = anchor_regex(ancestor)
-        if ancestor:
-            beneath.append(re.escape(ancestor))
-        for depth in range(1, len(segments)):
-            beneath.append(anchor + path_regex(segments[:depth]))
+    beneath.extend(re.escape(ancestor) for ancestor in ancestors if ancestor)
+    if ancestors:
+        leading = [path_regex(segments[:depth]) for depth in range(1, len(segments))]
         if is_directory:
-            beneath.append(anchor + path_regex(segments) + rb"(?:/.*)?")
+            leading.append(path_regex(segments) + rb"(?:/.*)?")
+        if leading:
+            above = b"|".join(anchor_regex(ancestor) for ancestor in ancestors)
+            beneath.append(b"(?:" + above + b")(?:" + b"|".join(leading) + b")")
     beneath_re = re.compile(b"^(?:" + b"|".join(beneath) + rb")\Z", re.DOTALL)
     return Pattern(source, segments, is_directory, match, beneath_re)
