@@ -20,14 +20,16 @@ from typing import cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
+import fuzz_inputs  # noqa: E402
 import fuzz_links  # noqa: E402
 import fuzz_patterns  # noqa: E402
 from dependency_change.common import InputError  # noqa: E402
+from dependency_change.inputs import OutputPathError, read_path_list  # noqa: E402
 from dependency_change.patterns import compile_pattern  # noqa: E402
 from fuzz_support import ContractBreach, with_seeds  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-HARNESSES: tuple[ModuleType, ...] = (fuzz_patterns, fuzz_links)
+HARNESSES: tuple[ModuleType, ...] = (fuzz_patterns, fuzz_links, fuzz_inputs)
 
 
 class SeedReplayTest(unittest.TestCase):
@@ -223,6 +225,75 @@ class LinkOracleTest(unittest.TestCase):
             with self.subTest(destination=destination):
                 with self.assertRaises(ContractBreach):
                     fuzz_links.check_resolved(destination)
+
+
+class InputsOracleTest(unittest.TestCase):
+    """Each inputs oracle rejects a deliberately wrong answer."""
+
+    def test_output_oracle(self) -> None:
+        check = fuzz_inputs.check_output
+        cwd = fuzz_inputs.CWD
+        refused = OutputPathError("refused")
+        for raw, wrong in (
+            (b"../x", (b"../x", (b"..", b"x"))),
+            (b"a/..", (b".", (b".",))),
+            (b"/etc/passwd", (b"/etc/passwd", (b"etc", b"passwd"))),
+            (b"//x", (b"/x", (b"x",))),
+            (b"a/b", refused),
+            (b"a/./b", (b"a/./b", (b"a", b".", b"b"))),
+            (b"a/b", (b"a/b", (b"a",))),
+            (cwd + b"/x", (b"x", (b"x",))),
+            (cwd + b"/x", refused),
+        ):
+            with self.subTest(raw=raw), self.assertRaises(ContractBreach):
+                check(raw, wrong)
+
+    def test_path_list_oracle(self) -> None:
+        check = fuzz_inputs.check_path_list
+        cases: tuple[tuple[str, object], ...] = (
+            ('["a", "b"]', [b"b", b"a"]),
+            ('["a", "a"]', [b"a"]),
+            ('["a"]', InputError("refused")),
+            ('["a"]', ["a"]),
+            ("[1]", []),
+            ('[""]', [b""]),
+            ('["\\ud800"]', [b"?"]),
+            ("  ", [b""]),
+            ("{}", []),
+        )
+        for text, wrong in cases:
+            with self.subTest(text=text), self.assertRaises(ContractBreach):
+                check(text, cast("list[bytes]", wrong))
+
+    def test_display_oracle(self) -> None:
+        check = fuzz_inputs.check_display
+        for path, rendered in (
+            (b"a\nb", "a\nb"),
+            (b"a\x1bb", "a\x1bb"),
+            (b"a\x7f", "a\x7f"),
+            (b"##[x", "##[x"),
+            (b"a\\nb", "a\\nb"),
+            (b"a\xff", "a\udcff"),
+            (b"a\xff", "a?"),
+            (b"ab", "a"),
+            (b"a\\", "a\\"),
+        ):
+            line = b"path '" + rendered.encode("utf-8", "replace") + b"'\n"
+            with self.subTest(rendered=rendered), self.assertRaises(ContractBreach):
+                check(path, rendered, line)
+        with self.assertRaises(ContractBreach):
+            check(b"a", "a", b"path 'a'\r\n")
+
+
+class ReadPathListDepthTest(unittest.TestCase):
+    """Nesting too deep for the JSON parser is refused as bad input."""
+
+    @unittest.expectedFailure
+    def test_deep_nesting_is_an_input_error(self) -> None:
+        for opening in ("[", '{"a": '):
+            env = {"INPUT_EXTRA_FILES": opening * 1_000_000}
+            with self.subTest(opening=opening), self.assertRaises(InputError):
+                read_path_list(env, "INPUT_EXTRA_FILES", "extra-files")
 
 
 if __name__ == "__main__":
