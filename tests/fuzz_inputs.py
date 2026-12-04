@@ -87,6 +87,9 @@ SEEDS: tuple[bytes, ...] = (
     b'["\\u00e9\\u2028\\u0085"]',
     b'["a\\u0000b"]',
     b"[",
+    # Nesting too deep for the JSON parser of CPython 3.11 to 3.13. As
+    # the longest seed, it sets the size of the inputs the engine generates.
+    b"[" * 20_000,
     b"package\xff.json",
     b"line\nbreak\rreturn\x1b[31m\x7f",
     b"##[warning]forged",
@@ -95,7 +98,6 @@ SEEDS: tuple[bytes, ...] = (
     b"\\x5b\\n",
     b"\xc2\x85\xe2\x80\xa8\xe2\x80\xa9",
     b"\xed\xa0\x80",
-    # The longest seed sets the size of the inputs the engine generates.
     b"["
     + b", ".join([b'"dir/sub/requirements-%03d.txt"' % i for i in range(130)])
     + b"]",

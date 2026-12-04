@@ -288,7 +288,6 @@ class InputsOracleTest(unittest.TestCase):
 class ReadPathListDepthTest(unittest.TestCase):
     """Nesting too deep for the JSON parser is refused as bad input."""
 
-    @unittest.expectedFailure
     def test_deep_nesting_is_an_input_error(self) -> None:
         for opening in ("[", '{"a": '):
             env = {"INPUT_EXTRA_FILES": opening * 1_000_000}
