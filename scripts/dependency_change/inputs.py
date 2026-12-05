@@ -51,7 +51,8 @@ def read_path_list(env: Mapping[str, str], variable: str, name: str) -> list[byt
         return []
     try:
         value: object = json.loads(raw)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
+        # The parser raises RecursionError on nesting too deep for it.
         raise InputError(f"{name} is not valid JSON: {exc}") from exc
     if not isinstance(value, list):
         raise InputError(f"{name} is not a JSON array of strings")
